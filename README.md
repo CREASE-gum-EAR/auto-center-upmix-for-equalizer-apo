@@ -7,8 +7,8 @@ When Windows is set to 5.1, browsers such as Chrome can send stereo as a 6-chann
 silent. Equalizer APO's config language can't measure levels, so it can't tell that apart from real 5.1.
 This plugin listens to the channels and decides.
 
-> **Status: early version.** It passes its offline tests but has not been confirmed inside Equalizer APO
-> yet, including the channel order. Run the [channel test](docs/channel-test.md) first.
+> **Status: early version.** It works and passes every automatic check on one real 5.1 system (Windows 11, HDMI).
+> The setup program runs the same checks on yours.
 
 ## What it does
 - **Stereo:** adds `0.5 · (L+R)` to the center, and the same signal to the LFE (subwoofer) channel.
@@ -17,12 +17,16 @@ This plugin listens to the channels and decides.
 
 The LFE signal is **not** low-pass filtered, so your subwoofer's own crossover should be switched on.
 
-## Install
-1. Download `AutoCenterUpmix.dll` from the repository's **Releases** page, or [build it](docs/building.md).
-2. Copy it to `C:\Program Files\EqualizerAPO\VSTPlugins\` (needs admin rights).
-3. In Equalizer APO's Configuration Editor, add a **VST plugin** filter under `Stage: pre-mix` and choose the DLL.
-4. Remove any `Copy:` line that already creates a center channel, then save.
+## Install or upgrade
+You need Windows 10 or 11, [Equalizer APO](https://sourceforge.net/projects/equalizerapo/) enabled for your
+speakers, and Windows set to 5.1.
 
+1. Download `AutoCenterUpmixSetup.exe` from the repository's **Releases** page, or [build it](docs/building.md).
+2. Start it and choose **1**. It shows each change and asks first.
+3. It then plays test tones for about 1.5 minutes and tells you whether the plugin works.
+
+It can also upgrade, remove and test the plugin. See [Installing](docs/installing.md) for the details, or for
+installing by hand.
 ## Parameters
 | Name | Default | Range | Meaning |
 |---|---|---|---|
@@ -32,6 +36,8 @@ The LFE signal is **not** low-pass filtered, so your subwoofer's own crossover s
 | Center gain | 0.50 | 0 … 1 | Level of the created center, also used for LFE |
 | Mode | Auto | Auto / Always upmix / Never upmix / Channel test | |
 | Test channel | 0 | 0 … 7 / Sweep all | Only used by Channel test |
+
+Change them in `config\AutoCenterUpmix.txt`; see [Changing the settings](docs/installing.md#changing-the-settings).
 
 ## Troubleshooting
 - **No sound at all:** remove the plugin line from `config.txt`; Equalizer APO reloads when you save.
@@ -44,8 +50,10 @@ The LFE signal is **not** low-pass filtered, so your subwoofer's own crossover s
 - **Voices or treble from the subwoofer:** switch on its low-pass or crossover.
 
 ## More documentation
+- [Installing, upgrading and removing](docs/installing.md)
 - [Building from source](docs/building.md)
 - [Channel test](docs/channel-test.md)
+- [Live test](docs/live-test.md): checks the plugin, the receiver and the speakers
 - [How it works](docs/how-it-works.md)
 - [Making a release](docs/releasing.md)
 - [Changelog](CHANGELOG.md)

@@ -53,7 +53,11 @@ Per audio block:
 ## Channel layout
 Windows 5.1 interleaved order: **0 L, 1 R, 2 C, 3 LFE, 4 surround-left, 5 surround-right**
 (indices 4/5 are "back" RL/RR or "side" SL/SR depending on the 5.1 variant; treat them the same).
-**Unverified:** how Equalizer APO maps channels into a VST in the pre-mix stage. The plugin must handle
+From its source (mirror/equalizerapo on GitHub): an 8 in / 8 out plugin gets one instance, missing channels are
+silent inputs and discarded outputs, parameters are stored by name in `config.txt` as 0..1 values, and "Open panel"
+reads `effEditGetRect` without a check, so it must always be answered.
+Confirmed on the media center PC (2026-12-18): the channel order above is correct in the pre-mix stage, and the
+center is created and heard. The loopback recording there is taken after the Windows volume control. The plugin must handle
 whatever channel count the host gives (declare 8 in / 8 out, process `min(n, available)`), and the
 first milestone is to confirm the order.
 
@@ -88,7 +92,10 @@ first milestone is to confirm the order.
 
 ## Repository layout
 - `src/`: the plugin. `third_party/vestige/`: the VeSTige header, never edited.
-- `tests/`: offline test host. Run `build.bat test` after every code change.
+- `setup/`: `AutoCenterUpmixSetup.exe`, which contains the DLL. `install.cpp` installs, upgrades and removes;
+  `live_test.cpp` tests through Equalizer APO on the media center PC. See `docs/installing.md` and `docs/live-test.md`.
+- `src/version.h`: the only place the version is set.
+- `tests/`: offline tests. Run `build.bat test` after every code change.
 - `docs/`: building, channel test, how it works, releasing. Keep `README.md` short and aimed at users.
 - `build/`: generated output, ignored by Git. DLLs are attached to GitHub Releases, never committed.
 - `CHANGELOG.md`: add user-visible changes under *Unreleased*.

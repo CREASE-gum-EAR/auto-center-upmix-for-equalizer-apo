@@ -1,11 +1,12 @@
 # Channel test
 
-This confirms which speaker each channel number reaches inside Equalizer APO.
+This confirms which speaker each channel number reaches inside Equalizer APO. The [live test](live-test.md) checks
+the same thing with less work; use this one to try single channels by hand.
 
 1. Start with the volume low.
 2. Play something, such as a YouTube video. The pre-mix stage only runs while an app is playing.
 3. Set **Mode** to *Channel test*. The normal audio is muted and replaced by beeps.
-4. Set **Test channel** to 0, 1, 2 and so on. Channel *n* beeps *n + 1* times, then pauses for a second.
+4. Set **Test channel** to 0, 1, 2 and so on. See [Changing the settings](installing.md#changing-the-settings). Channel *n* beeps *n + 1* times, then pauses for a second.
 5. Try *Sweep all*, which steps through channels 0 to 7, 3.4 seconds each.
 6. Set **Mode** back to *Auto*.
 

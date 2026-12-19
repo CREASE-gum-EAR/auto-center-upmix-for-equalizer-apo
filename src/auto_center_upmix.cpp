@@ -21,6 +21,7 @@
  */
 
 #include "aeffectx.h"
+#include "version.h"
 
 #include <atomic>
 #include <cmath>
@@ -58,7 +59,7 @@ constexpr size_t kVendorStrLen = 64;  // vendor / product
 namespace {
 
 constexpr int kChannels = 8;           // declared inputs/outputs
-constexpr int kVersion = 100;          // plugin version 0.1.0.0 (one digit per part); keep in step with the Git tag
+constexpr int kVersion = ACU_MAJOR * 1000 + ACU_MINOR * 100 + ACU_PATCH * 10;   // set in version.h
 constexpr int32_t kUniqueId = CCONST('A', 'U', 'm', 'x');
 
 // ---------------------------------------------------------------------------------------------
@@ -386,8 +387,14 @@ intptr_t VST_CALL_CONV dispatcher(AEffect* e, int32_t op, int32_t index, intptr_
     case effGetVstVersion: return vstx::kVstVersion;
     case vstx::effGetPlugCategory: return vstx::kPlugCategEffect;
     case vstx::effGetTailSize: return 1;  // no tail
-    case effCanDo: return 0;
-    case vstx::effStartProcess:
+    case effEditGetRect: {
+        // There is no settings window, but Equalizer APO's "Open panel" button reads this size
+        // without checking for one, and would crash if it were left unset. Shows an empty panel.
+        static const int16_t rect[4] = {0, 0, 60, 400};   // top, left, bottom, right
+        if (ptr) *static_cast<const int16_t**>(ptr) = rect;
+        return 1;
+    }
+    case effCanDo: return 0;    case vstx::effStartProcess:
     case vstx::effStopProcess: return 0;
     default: return 0;
     }

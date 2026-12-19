@@ -105,6 +105,10 @@ int main(int argc, char** argv) {
     fx->dispatcher(fx, effSetBlockSize, 0, 480, nullptr, 0);
     fx->dispatcher(fx, effMainsChanged, 0, 1, nullptr, 0);
 
+    const int16_t* rect = nullptr;
+    fx->dispatcher(fx, effEditGetRect, 0, 0, &rect, 0);
+    check(rect && rect[2] > rect[0] && rect[3] > rect[1], "reports a window size, so 'Open panel' cannot crash the editor");
+
     Rig rig(fx);
     double c;
     c = rig.run(0.1, true);

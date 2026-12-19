@@ -1,0 +1,28 @@
+// The setup program carries the plugin DLL inside itself.
+#include <winver.h>
+#include "version.h"
+
+101 RCDATA "build\\AutoCenterUpmix.dll"
+
+1 VERSIONINFO
+FILEVERSION ACU_MAJOR,ACU_MINOR,ACU_PATCH,0
+PRODUCTVERSION ACU_MAJOR,ACU_MINOR,ACU_PATCH,0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Auto Center Upmix setup and live test"
+            VALUE "FileVersion", ACU_VERSION_TEXT
+            VALUE "LegalCopyright", "GPL v2 or later"
+            VALUE "ProductName", "Auto Center Upmix"
+            VALUE "ProductVersion", ACU_VERSION_TEXT
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

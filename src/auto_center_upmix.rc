@@ -1,0 +1,26 @@
+// Version details shown in the DLL's Properties window, and read by the setup program.
+#include <winver.h>
+#include "version.h"
+
+1 VERSIONINFO
+FILEVERSION ACU_MAJOR,ACU_MINOR,ACU_PATCH,0
+PRODUCTVERSION ACU_MAJOR,ACU_MINOR,ACU_PATCH,0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_DLL
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "Auto Center Upmix for Equalizer APO"
+            VALUE "FileVersion", ACU_VERSION_TEXT
+            VALUE "LegalCopyright", "GPL v2 or later"
+            VALUE "ProductName", "Auto Center Upmix"
+            VALUE "ProductVersion", ACU_VERSION_TEXT
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
