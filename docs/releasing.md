@@ -18,7 +18,7 @@ Versions are `MAJOR.MINOR.PATCH`. Starting with 0 means "not stable yet".
 5. On the repository's GitHub page, open **Releases** and choose **Draft a new release**.
 6. Create a new tag such as `v0.1.0`, targeting `main`.
 7. Paste the changelog entry as the notes, and attach `build\AutoCenterUpmixSetup.exe`.
-   Add `build\AutoCenterUpmix.dll` too, for people who install by hand.
+   That is the only file needed, because the plugin DLL is inside it.
 8. Tick **Set as a pre-release** while the version starts with 0, then publish.
 
 Build from the same commit you tag, so the download matches the source.

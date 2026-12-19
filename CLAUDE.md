@@ -97,7 +97,7 @@ first milestone is to confirm the order.
 - `src/version.h`: the only place the version is set.
 - `tests/`: offline tests. Run `build.bat test` after every code change.
 - `docs/`: building, channel test, how it works, releasing. Keep `README.md` short and aimed at users.
-- `build/`: generated output, ignored by Git. DLLs are attached to GitHub Releases, never committed.
+- `build/`: generated output, ignored by Git and never committed. Releases get only `AutoCenterUpmixSetup.exe`.
 - `CHANGELOG.md`: add user-visible changes under *Unreleased*.
 - License: GPL v2 or later (required by the VeSTige header).
 - The user is new to Git and GitHub: explain what each step does and why.

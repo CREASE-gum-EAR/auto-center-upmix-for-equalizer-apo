@@ -30,7 +30,10 @@ From PowerShell opened as administrator, on the PC itself:
 code is 0 for success, 1 if the test found problems, and 2 if it could not finish. Run `--help` for all options.
 
 ## By hand
-1. Copy `AutoCenterUpmix.dll` to `C:\Program Files\EqualizerAPO\VSTPlugins\`.
+Releases contain only the setup program, with the plugin inside it. To install without running it, first
+[build the plugin from source](building.md).
+
+1. Copy `build\AutoCenterUpmix.dll` to `C:\Program Files\EqualizerAPO\VSTPlugins\`.
 2. Add these lines at the end of `config.txt`:
    ```
    Stage: pre-mix
