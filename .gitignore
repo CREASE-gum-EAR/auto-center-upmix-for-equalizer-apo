@@ -1,0 +1,7 @@
+# Compiler output: recreate it with build.bat
+/build/
+
+# Editor and personal settings
+/.vs/
+/.vscode/
+/.claude/settings.local.json
