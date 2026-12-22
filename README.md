@@ -6,7 +6,7 @@ speakers and leave 5.1 movies untouched, switching by itself.
 
 When Windows is set to 5.1, apps such as Chrome send stereo as a 6-channel stream with the center and surrounds
 silent. Equalizer APO's `inputChannelCount` is then 6 for both, and its config language can't measure levels. This
-plugin listens to the channels and stores its answer in the registry, where your config can check it:
+plugin listens to the channels and stores its answer in the registry, where Equalizer APO can see it and change the mix on the fly:
 
 ```
 If: readRegDWORD("HKEY_LOCAL_MACHINE\\SOFTWARE\\StereoDetect", "Stereo") == 1
@@ -37,6 +37,27 @@ If you use [Peace](https://sourceforge.net/projects/peace-equalizer-apo-extensio
 `Include: peace.txt` line into the `Else:` part. Peace then works as before, except while stereo plays.
 
 See [Installing](docs/installing.md) for details, upgrading from Auto Center Upmix, and installing by hand.
+
+## Why a registry value?
+
+Equalizer APO's config can't measure sound, so it can't tell stereo from real 5.1 when an app like Chrome sends
+both as 6 channels. A VST plugin can listen and measure the channels, but Equalizer APO gives plugins no way to pass a result back to the config.
+
+The config can read a registry value, though, and Equalizer APO reloads by itself whenever that value changes. So
+the plugin listens and stores 1 (stereo) or 0 (not stereo), which allows the `If:` in the config to do the rest.
+Reading the registry this way is a
+[documented Equalizer APO feature](https://sourceforge.net/p/equalizerapo/wiki/Configuration%20reference/), not a hack.
+
+| Alternative | Why not |
+| --- | --- |
+| Check `inputChannelCount` | It is 6 for both stereo and 5.1 in Chrome |
+| Have the plugin change the channel count | Windows and the app set it before any plugin runs |
+| Have the plugin do the upmix itself | This works, and version 0.1.0 did it, but it locks everyone into one built-in upmix |
+| Have the plugin rewrite a config file | This also triggers a reload, but the audio service would need write access to the config folder, and a file could be read half-written |
+| Use a virtual audio device | It has the same detection problem, and adds delay and another program to keep running |
+
+The trade-offs: the switch is instant instead of a fade, and all apps playing at the same time share one answer.
+See [How it works](docs/how-it-works.md) for the details.
 
 ## Parameters
 
