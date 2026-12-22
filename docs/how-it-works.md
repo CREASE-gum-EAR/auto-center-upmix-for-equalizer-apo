@@ -3,37 +3,43 @@
 The plugin expects the Windows 5.1 order: 0 L, 1 R, 2 C, 3 LFE, 4 surround left, 5 surround right.
 
 ## Detection
-It tracks a smoothed level (50 ms) for each of the six input channels, measured before any mixing.
+It tracks a smoothed level (50 ms) for each of the six input channels.
 
-- **5.1:** the loudest of C, LFE and the surrounds is above *Threshold* and within 45 dB of the fronts.
-  The upmix starts fading out immediately.
+- **Not stereo:** the loudest of C, LFE and the surrounds is above *Threshold* and within 45 dB of the fronts.
+  This takes effect at once.
 - **Stereo:** the fronts are above *Threshold* and the other channels are not. Once this has added up to
-  *Hold time*, the upmix fades in.
+  *Hold time*, the answer becomes stereo. The hold keeps quiet movie scenes from flipping it.
 - **Silence:** nothing changes, so pauses don't cause a switch.
 
-A new stream starts with the upmix off, and turns it on after 0.25 s of stereo. That avoids a burst of
-upmix at the start of a 5.1 film.
+The plugin passes every channel through unchanged.
 
-## Mixing
-`g` is the current upmix amount, fading between 0 and 1:
+## Reporting
+The answer goes to the registry: `HKEY_LOCAL_MACHINE\SOFTWARE\StereoDetect`, value `Stereo`, 1 for stereo and 0
+for not stereo. Equalizer APO's `readRegDWORD` can read it in an `If:` line, and Equalizer APO reloads its whole
+configuration whenever a value it reads that way changes. So the switch is instant, without a crossfade.
 
-```
-C   += g * centerGain * (L + R)
-LFE += g * centerGain * (L + R)
-```
+A reload replaces every plugin instance with a new one, which knows nothing about what the old one heard. That
+could start a loop of reloads, so:
 
-L, R and the surrounds are passed through. There is no low-pass filter on LFE.
+- **A new instance starts from the stored answer** and writes nothing until it hears something different.
+- **It writes only real changes**, and at most once every 3 seconds.
+- **The plugin runs in pre-mix, the reaction in post-mix**, so the config's upmix can never change what the plugin
+  hears.
 
-In *Always upmix* mode this also happens to real 5.1, where it adds to the existing center and LFE.
+The answer is shared by all apps. If a stereo app and a 5.1 app play at the same time, the latest change wins.
 
 ## Running inside the Windows audio engine
 Equalizer APO runs plugins inside `audiodg.exe`, where a crash or a stall stops all system audio. So the
 processing code:
 
-- never allocates memory, takes locks, or reads or writes files
+- never allocates memory, takes locks, or reads or writes files or the registry. It hands each decision to a
+  helper thread, which writes the registry value.
 - replaces NaN and infinite input with silence
 - turns on flush-to-zero, so very small numbers can't slow it down
 - keeps all state per instance, so several copies can run at once
 
-The Configuration Editor loads its own copy of the plugin, so its window can't show what the copy
-processing your audio is doing.
+The audio engine runs as the restricted LOCAL SERVICE account. The setup program gives that account permission to
+write the one registry key.
+
+The Configuration Editor loads its own copy of the plugin, so its window can't show what the copy processing your
+audio is doing. The registry value shows it instead, for example in `regedit`.

@@ -104,6 +104,23 @@ inline std::string sha256(const std::string& d) {
     return s;
 }
 
+// Where the plugin stores its answer. Tests use a key under HKEY_CURRENT_USER instead, named by
+// the same environment variable the plugin reads.
+struct RegPlace { HKEY root; std::wstring sub; };
+inline RegPlace registryPlace() {
+    wchar_t t[128] = {};
+    const DWORD n = GetEnvironmentVariableW(L"STEREODETECT_TEST_KEY", t, 128);
+    if (n > 0 && n < 128) return {HKEY_CURRENT_USER, t};
+    return {HKEY_LOCAL_MACHINE, L"SOFTWARE\\StereoDetect"};
+}
+// The stored answer: 1 stereo, 0 not stereo, -1 no value.
+inline int readStereo() {
+    const RegPlace r = registryPlace();
+    DWORD v = 0, n = sizeof v;
+    if (RegGetValueW(r.root, r.sub.c_str(), L"Stereo", RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY, nullptr, &v, &n) != ERROR_SUCCESS) return -1;
+    return v == 1 ? 1 : 0;
+}
+
 // -------------------------------------------------------------------------------- program parts
 // All return 0 = fine, 1 = a check failed, 2 = could not finish.
 int automaticTest(double amp, const std::string& dll);

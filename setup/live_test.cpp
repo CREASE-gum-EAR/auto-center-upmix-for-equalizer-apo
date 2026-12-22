@@ -1,9 +1,11 @@
-// live_test.cpp - end-to-end test for Auto Center Upmix inside Equalizer APO.
+// live_test.cpp - end-to-end test for Stereo Detect inside Equalizer APO.
 //
 // The automatic test plays tones on the default output device, records the Windows mix digitally
-// (WASAPI loopback, no microphone) and measures every channel. The listening test plays sounds and
-// asks what was heard. Neither changes any settings. With a DLL path, both run silently through
-// that DLL instead.
+// (WASAPI loopback, no microphone), measures every channel, and watches the registry value the
+// plugin stores. The listening test plays sounds and asks what was heard. Neither changes any
+// settings. With a DLL path, both run silently through that DLL instead, and imitate Equalizer
+// APO: the default stereo upmix is applied whenever the value is 1, and every change of the value
+// recreates the plugin, as a reload does.
 //
 // License: GPL v2 or later, like the rest of this project.
 #include "common.h"
@@ -28,6 +30,7 @@ namespace fs = std::filesystem;
 static const double kPi = 3.14159265358979323846;
 static const int kMaxCh = 8;
 static const char* const kChName[kMaxCh] = {"L", "R", "C", "LFE", "SL", "SR", "ch6", "ch7"};
+static const wchar_t kSimKey[] = L"Software\\StereoDetectTest\\offline";
 
 // -------------------------------------------------------------------------------------- scenes
 struct Tone { double amp = 0, freq = 0, deg = 0; };
@@ -36,6 +39,7 @@ struct Scene {
     double dur = 0;
     Tone ch[kMaxCh];
     double start = 0;   // seconds from the beginning of the timeline
+    double end() const { return start + dur; }
 };
 
 struct Plan {
@@ -52,56 +56,46 @@ struct Plan {
     }
 };
 
-static const double kPhases[] = {0, 45, 90, 120, 135, 150, 180};
-static const double kFreqs[] = {50, 100, 250, 4000, 10000};
 static const double kMain = 1000.0;   // tone on L/R
 static const double kOther = 700.0;   // tone on the other channels
+static const int kTrigCh[4] = {2, 4, 3, 5};   // 5.1 shown by C, SL, LFE, SR
 
 struct Ids {
-    int silence, phase[7], leftOnly, rightOnly, freq[5];
-    int trig[4], back[4];             // 5.1 shown by C, SL, LFE, SR; each followed by stereo
+    int start, silence, stereo;
+    int trig[4], back[4];             // each 5.1 scene is followed by stereo
     int alone[kMaxCh];
     int tail;
 };
 
 static Plan makePlan(double amp, int channels, Ids& id) {
     Plan p;
-    auto stereo = [&](int i, double f, double deg) {
-        p.s[i].ch[0] = {amp, f, 0};
-        p.s[i].ch[1] = {amp, f, deg};
+    auto stereo = [&](int i) {
+        p.s[i].ch[0] = {amp, kMain, 0};
+        p.s[i].ch[1] = {amp, kMain, 0};
     };
     char n[96];
+    id.start = p.add("5.1 to begin with: stereo + C", 3.0);
+    stereo(id.start);
+    p.s[id.start].ch[2] = {amp, kOther, 0};
     id.silence = p.add("silence", 1.0);
-    for (int i = 0; i < 7; ++i) {
-        snprintf(n, sizeof n, "stereo 1 kHz, R shifted %.0f deg", kPhases[i]);
-        id.phase[i] = p.add(n, i == 0 ? 4.0 : 1.5);
-        stereo(id.phase[i], kMain, kPhases[i]);
-    }
-    id.leftOnly = p.add("left only", 1.5);
-    p.s[id.leftOnly].ch[0] = {amp, kMain, 0};
-    id.rightOnly = p.add("right only", 1.5);
-    p.s[id.rightOnly].ch[1] = {amp, kMain, 0};
-    for (int i = 0; i < 5; ++i) {
-        snprintf(n, sizeof n, "stereo in phase, %.0f Hz", kFreqs[i]);
-        id.freq[i] = p.add(n, 1.5);
-        stereo(id.freq[i], kFreqs[i], 0);
-    }
-    const int trigCh[4] = {2, 4, 3, 5};
+    id.stereo = p.add("stereo", 9.0);
+    stereo(id.stereo);
     for (int i = 0; i < 4; ++i) {
-        snprintf(n, sizeof n, "5.1: stereo + signal on %s", kChName[trigCh[i]]);
+        snprintf(n, sizeof n, "5.1: stereo + signal on %s", kChName[kTrigCh[i]]);
         id.trig[i] = p.add(n, 3.0);
-        stereo(id.trig[i], kMain, 0);
-        p.s[id.trig[i]].ch[trigCh[i]] = {amp, kOther, 0};
-        id.back[i] = p.add("stereo again", i == 0 ? 15.0 : 9.0);
-        stereo(id.back[i], kMain, 0);
+        stereo(id.trig[i]);
+        p.s[id.trig[i]].ch[kTrigCh[i]] = {amp, kOther, 0};
+        id.back[i] = p.add("stereo again", 9.0);
+        stereo(id.back[i]);
     }
-    // Non-front channels first, so the hold time keeps the upmix off for L and R.
+    // Non-front channels first, so Stereo stays 0 for L and R alone. C is first and longer: it
+    // switches Stereo to 0, and Equalizer APO needs a moment to reload.
     const int order[kMaxCh] = {2, 3, 4, 5, 6, 7, 0, 1};
     for (int& a : id.alone) a = -1;
     for (int c : order) {
         if (c >= channels) continue;
         snprintf(n, sizeof n, "%s alone", kChName[c]);
-        id.alone[c] = p.add(n, 1.0);
+        id.alone[c] = p.add(n, c == 2 ? 3.0 : 1.5);
         p.s[id.alone[c]].ch[c] = {amp, kOther, 0};
     }
     id.tail = p.add("silence", 0.5);
@@ -111,10 +105,10 @@ static Plan makePlan(double amp, int channels, Ids& id) {
 // Render one frame of the timeline. 10 ms fades at scene edges avoid clicks.
 static void renderFrame(const Plan& p, double t, size_t& idx, float* out, int channels) {
     for (int c = 0; c < channels; ++c) out[c] = 0.f;
-    while (idx < p.s.size() && t >= p.s[idx].start + p.s[idx].dur) ++idx;
+    while (idx < p.s.size() && t >= p.s[idx].end()) ++idx;
     if (idx >= p.s.size()) return;
     const Scene& s = p.s[idx];
-    const double in = t - s.start, left = s.start + s.dur - t, ramp = 0.010;
+    const double in = t - s.start, left = s.end() - t, ramp = 0.010;
     const double env = std::clamp(std::min(in, left) / ramp, 0.0, 1.0);
     for (int c = 0; c < channels && c < kMaxCh; ++c)
         if (s.ch[c].amp > 0)
@@ -128,7 +122,29 @@ struct Recording {
     std::vector<float> data;   // interleaved
     double offset = 0;         // recording time at which the timeline starts
     std::vector<std::pair<size_t, double>> volume;   // frame, Windows volume in dB from there on
+    std::vector<std::pair<size_t, int>> stereo;      // frame, registry value from there on
     size_t frames() const { return channels ? data.size() / size_t(channels) : 0; }
+
+    void noteStereo(int v) {
+        if (stereo.empty() || stereo.back().second != v) stereo.push_back({frames(), v});
+    }
+    double when(size_t frame) const { return double(frame) / rate - offset; }   // on the timeline
+    int stereoAt(double t) const {
+        int v = stereo.empty() ? -1 : stereo.front().second;
+        for (const auto& s : stereo) if (when(s.first) <= t) v = s.second;
+        return v;
+    }
+    // Timeline seconds of the first change to v in [a, b), or -1.
+    double changeTo(int v, double a, double b) const {
+        for (size_t k = 1; k < stereo.size(); ++k)
+            if (stereo[k].second == v && when(stereo[k].first) >= a && when(stereo[k].first) < b) return when(stereo[k].first);
+        return -1;
+    }
+    int changes(double a, double b) const {
+        int n = 0;
+        for (size_t k = 1; k < stereo.size(); ++k) n += when(stereo[k].first) >= a && when(stereo[k].first) < b;
+        return n;
+    }
 
     // Undoes volume changes made during the test, so all levels compare with the first one.
     void undoVolumeChanges() {
@@ -190,18 +206,23 @@ static bool align(Recording& r, const Plan& p, const Ids& id, double amp) {
             for (int c = 0; c < r.channels; ++c) m = std::max(m, r.amp(c, t + k * win, t + (k + 1) * win, kMain));
             all = m > loudest * 0.1;
         }
-        if (all) { r.offset = t - p.s[id.phase[0]].start; return true; }
+        if (all) { r.offset = t - p.s[id.start].start; return true; }
     }
     return false;
 }
 
+static const char* sceneAt(const Plan& p, double t) {
+    for (const Scene& s : p.s) if (t >= s.start && t < s.end()) return s.name.c_str();
+    return t < 0 ? "before the tones" : "after the tones";
+}
+
 static void analyse(const Recording& r, const Plan& p, const Ids& id) {
     const int n = std::min(r.channels, kMaxCh);
-    // Steady part of a scene: skip the first part, where fades happen.
+    // Steady part of a scene: its last second at most, where Equalizer APO has long reloaded.
     auto steady = [&](int scene, int ch, double f) {
         const Scene& s = p.s[scene];
         const double w = std::min(1.0, s.dur * 0.6);
-        return r.amp(ch, s.start + s.dur - w - 0.03, s.start + s.dur - 0.03, f);
+        return r.amp(ch, s.end() - w - 0.03, s.end() - 0.03, f);
     };
 
     say("");
@@ -209,7 +230,7 @@ static void analyse(const Recording& r, const Plan& p, const Ids& id) {
     std::string head = "  time  scene                                  Hz";
     char cell[64];
     for (int c = 0; c < n; ++c) { snprintf(cell, sizeof cell, " %7s", kChName[c]); head += cell; }
-    say("%s", head.c_str());
+    say("%s  Stereo", head.c_str());
     for (size_t i = 0; i < p.s.size(); ++i) {
         std::vector<double> fr;
         for (const Tone& t : p.s[i].ch)
@@ -219,93 +240,100 @@ static void analyse(const Recording& r, const Plan& p, const Ids& id) {
             snprintf(row, sizeof row, "%5.1fs  %-34s %6.0f", p.s[i].start, p.s[i].name.c_str(), f);
             std::string line = row;
             for (int c = 0; c < n; ++c) { snprintf(cell, sizeof cell, " %7.1f", toDb(steady(int(i), c, f))); line += cell; }
-            say("%s", line.c_str());
+            snprintf(cell, sizeof cell, "  %d", r.stereoAt(p.s[i].end() - 0.05));
+            say("%s%s", line.c_str(), cell);
         }
     }
 
     say("");
+    say("== WHAT THE PLUGIN STORED (registry value Stereo: 1 = stereo, 0 = not stereo) ==");
+    for (const auto& s : r.stereo)
+        say("  %6.2fs  %2d  during: %s", r.when(s.first), s.second, sceneAt(p, r.when(s.first)));
+
+    say("");
     say("== CHECKS ==");
+    const Scene& sil = p.s[id.silence];
     double noise = 0;
-    for (int c = 0; c < n; ++c) noise = std::max(noise, r.rms(c, 0.1, 0.9));
-    const double L0 = steady(id.phase[0], 0, kMain), R0 = steady(id.phase[0], 1, kMain);
+    for (int c = 0; c < n; ++c) noise = std::max(noise, r.rms(c, sil.start + 0.2, sil.end() - 0.1));
+    const double L0 = steady(id.stereo, 0, kMain), R0 = steady(id.stereo, 1, kMain);
     const double quiet = toDb(noise) - toDb(std::max(L0, R0));
-    check(quiet < -50 || toDb(noise) < -90, "background: quiet before the tones (%.0f dB below them). Fails if another app is playing", -quiet);
+    check(quiet < -50 || toDb(noise) < -90, "background: quiet between the tones (%.0f dB below them). Fails if another app is playing", -quiet);
     check(L0 > 0 && std::fabs(toDb(L0) - toDb(R0)) < 0.5, "fronts: L and R arrive at equal level (%.1f / %.1f dBFS)", toDb(L0), toDb(R0));
     if (n < 6) {
         check(false, "device: only %d channels. Set Windows to 5.1; the plugin cannot be judged", n);
         return;
     }
-    const double C0 = steady(id.phase[0], 2, kMain), S0 = steady(id.phase[0], 3, kMain);
-    const double rel0 = toDb(C0) - toDb(L0);
-    const bool on = rel0 > -40;
-    check(on, "stereo: center is created (C is %.1f dB relative to L; default settings give 0.0)", rel0);
-    if (!on) {
-        say("       No center was found, so the plugin is not active on this device, or its Mode is");
-        say("       not Auto. Checks that depend on the upmix are skipped.");
+    if (r.stereo.empty() || (r.stereo.front().second < 0 && r.stereo.size() == 1)) {
+        check(false, "registry: there is no Stereo value, so Stereo Detect is not installed. Run the setup first");
         return;
     }
-    check(std::fabs(toDb(S0) - toDb(C0)) < 0.5, "stereo: LFE gets the same signal as C (%+.1f dB)", toDb(S0) - toDb(C0));
+    if (r.stereo.size() == 1) {
+        check(false, "registry: Stereo never changed (always %d), so the plugin is not running on this device", r.stereo.front().second);
+        say("       Check that config.txt loads StereoDetect.dll in the pre-mix stage, and that Equalizer APO is");
+        say("       set up for this output device in its Device Selector.");
+        return;
+    }
 
-    double onset = -1;
-    for (double t = 0; t < 3.9; t += 0.02)
-        if (r.amp(2, p.s[id.phase[0]].start + t, p.s[id.phase[0]].start + t + 0.04, kMain) > C0 * 0.5) { onset = t; break; }
-    say("[INFO] stereo: center reached half level %.2f s after the tone started (defaults: about 0.5)", onset);
+    const Scene& st = p.s[id.start];
+    check(r.stereoAt(st.end() - 0.05) == 0, "5.1 at the start: Stereo = 0, so the test starts from a known state");
 
+    // ---- stereo
     say("");
-    say("Phase: C should follow |cos(shift/2)|, the natural result of adding L and R.");
-    for (int i = 0; i < 7; ++i) {
-        const double want = std::fabs(std::cos(kPhases[i] * kPi / 360));
-        const double c = steady(id.phase[i], 2, kMain) / C0, l = steady(id.phase[i], 3, kMain) / C0;
-        const double f = std::min(steady(id.phase[i], 0, kMain), steady(id.phase[i], 1, kMain)) / L0;
-        if (kPhases[i] == 180) {
-            check(toDb(c) < -40, "phase 180: C cancels, as expected for opposite-phase sound (%.1f dB)", toDb(c));
-            check(toDb(l) < -40, "phase 180: LFE cancels too (%.1f dB)", toDb(l));
-        } else {
-            check(std::fabs(toDb(c) - toDb(want)) < 0.5 && std::fabs(toDb(l) - toDb(want)) < 0.5,
-                  "phase %3.0f: C %.1f dB, LFE %.1f dB, expected %.1f dB", kPhases[i], toDb(c), toDb(l), toDb(want));
+    const Scene& sc = p.s[id.stereo];
+    const double up = r.changeTo(1, sc.start, sc.end());
+    check(up > 0, "stereo: Stereo = 1 after %.1f s of stereo (the Hold time, default 5)", up > 0 ? up - sc.start : -1.0);
+    const int other[4] = {2, 3, 4, 5};
+    double rel[4], most = -140;
+    for (int k = 0; k < 4; ++k) { rel[k] = toDb(steady(id.stereo, other[k], kMain)) - toDb(L0); most = std::max(most, rel[k]); }
+    check(most > -40, "stereo: the stereo part of your config is used (C %+.1f, LFE %+.1f, SL %+.1f, SR %+.1f dB relative to L)",
+          rel[0], rel[1], rel[2], rel[3]);
+    bool isDefault = true;
+    for (double v : rel) isDefault &= std::fabs(v) < 0.5;
+    say("[INFO] %s", isDefault ? "this is the default upmix: C, LFE and both surrounds at the level of L"
+                               : "this is not the default upmix (all four at 0.0 dB). That is fine if you changed it.");
+    if (up > 0 && most > -40) {
+        // How long Equalizer APO took to switch, and whether the sound paused while it did.
+        double on = -1;
+        for (double t = up; t < sc.end() - 0.05; t += 0.01) {
+            double m = 0;
+            for (int k = 0; k < 4; ++k) m = std::max(m, r.amp(other[k], t, t + 0.04, kMain));
+            if (m > std::pow(10.0, most / 20) * L0 * 0.5) { on = t - up; break; }
         }
-        check(std::fabs(toDb(f)) < 0.5, "phase %3.0f: L and R themselves are not reduced (%+.1f dB)", kPhases[i], toDb(f));
+        double dip = 1e9;
+        for (double t = up - 0.2; t < up + 1.0 && t < sc.end() - 0.02; t += 0.005) dip = std::min(dip, r.rms(0, t, t + 0.01));
+        double drop = toDb(dip) - toDb(L0 / std::sqrt(2.0));
+        if (drop > -0.5) drop = 0;
+        say("[INFO] switch: Equalizer APO applied it %.2f s after the value changed. While it reloaded, L dropped to", on);
+        say("       %.0f dB (0 = no gap, -140 = a moment of silence).", drop);
     }
 
+    // ---- real 5.1
     say("");
-    const double lo = toDb(steady(id.leftOnly, 2, kMain) / C0), ro = toDb(steady(id.rightOnly, 2, kMain) / C0);
-    check(std::fabs(lo + 6.0) < 0.5 && std::fabs(ro + 6.0) < 0.5,
-          "one side only: C gets half from each (L %.1f dB, R %.1f dB, expected -6.0)", lo, ro);
-    for (int i = 0; i < 5; ++i) {
-        const double l = steady(id.freq[i], 0, kFreqs[i]);
-        const double c = toDb(steady(id.freq[i], 2, kFreqs[i])) - toDb(l) - rel0;
-        const double s = toDb(steady(id.freq[i], 3, kFreqs[i])) - toDb(l) - rel0;
-        check(std::fabs(c) < 0.5 && std::fabs(s) < 0.5, "%5.0f Hz: no filtering in C (%+.1f dB) or LFE (%+.1f dB)", kFreqs[i], c, s);
-    }
-
-    say("");
-    const int trigCh[4] = {2, 4, 3, 5};
     for (int i = 0; i < 4; ++i) {
         const Scene& s = p.s[id.trig[i]];
-        const char* nm = kChName[trigCh[i]];
-        const double prevFreq = p.s[size_t(id.trig[i]) - 1].ch[0].freq;
-        const double before = r.amp(2, s.start - 0.53, s.start - 0.03, prevFreq) / C0;
-        const double leak = std::max(steady(id.trig[i], 2, kMain), steady(id.trig[i], 3, kMain)) / L0;
-        double off = -1;
-        for (double t = 0; t < s.dur - 0.1; t += 0.02)
-            if (r.amp(2, s.start + t, s.start + t + 0.04, kMain) < C0 * 0.01) { off = t; break; }
-        if (toDb(before) < -3)
-            say("[INFO] 5.1 on %s: the upmix was not back on beforehand, so this only proves it stayed off", nm);
-        check(toDb(leak) < -50, "5.1 on %s: no L/R left in C or LFE (%.1f dB; faded out after %.2f s)", nm, toDb(leak), off);
-        const double own = steady(id.trig[i], trigCh[i], kOther);
-        check(std::fabs(toDb(own) - toDb(L0)) < 0.5, "5.1 on %s: that channel's own sound is kept (%+.1f dB)", nm, toDb(own) - toDb(L0));
-
+        const char* nm = kChName[kTrigCh[i]];
+        const double down = r.changeTo(0, s.start, s.end());
+        check(down >= 0 && down - s.start < 0.5, "5.1 on %s: Stereo = 0 after %.2f s (should be at once)", nm, down >= 0 ? down - s.start : -1.0);
+        double leak = 0;
+        for (int c : other) if (c != kTrigCh[i]) leak = std::max(leak, steady(id.trig[i], c, kMain));
+        check(toDb(leak) - toDb(L0) < -50, "5.1 on %s: once switched, nothing from L or R is added to the other channels (%.1f dB)", nm,
+              toDb(leak) - toDb(L0));
+        const double own = steady(id.trig[i], kTrigCh[i], kOther);
+        check(std::fabs(toDb(own) - toDb(L0)) < 1.0, "5.1 on %s: that channel's own sound is kept (%+.1f dB)", nm, toDb(own) - toDb(L0));
         const Scene& b = p.s[id.back[i]];
-        double ret = -1;
-        for (double t = 0; t < b.dur - 0.1; t += 0.05)
-            if (r.amp(2, b.start + t, b.start + t + 0.04, kMain) > C0 * 0.5) { ret = t; break; }
-        if (i == 0) {
-            check(ret > 0, "hold: upmix returns once the sound is stereo again (after %.1f s; default about 5.7)", ret);
-        } else {
-            say("[INFO] hold: upmix returned after %.1f s (-1 = not within %.0f s)", ret, b.dur);
-        }
+        const double ret = r.changeTo(1, b.start, b.end());
+        check(ret > 0, "stereo again after %s: Stereo = 1 after %.1f s (the Hold time, default 5)", nm, ret > 0 ? ret - b.start : -1.0);
     }
 
+    // ---- no reload loop
+    say("");
+    const int expected = 10;   // 1 at the first stereo, 2 for each 5.1 scene, 1 for C alone
+    const int got = r.changes(sil.start, p.total + 1);
+    check(got == expected, "no extra switching: Stereo changed %d times after the start, %d expected", got, expected);
+    if (got > expected)
+        say("       It switched more often than the sound changed. Is StereoDetect.dll loaded after an upmix, or twice?");
+
+    // ---- single channels, while Stereo is 0
     say("");
     for (int c = 0; c < n; ++c) {
         if (id.alone[c] < 0) continue;
@@ -317,9 +345,9 @@ static void analyse(const Recording& r, const Plan& p, const Ids& id) {
             const double v = steady(id.alone[c], o, kOther);
             if (v > wv) { wv = v; worst = o; }
         }
-        const double rel = toDb(wv) - toDb(own);
-        check(own > L0 * 0.5 && rel < -50, "channel %s: comes out on %s only (next loudest: %s at %.0f dB)", kChName[c], kChName[c],
-              worst < 0 ? "none" : kChName[worst], rel);
+        const double rl = toDb(wv) - toDb(own);
+        check(own > L0 * 0.5 && rl < -50, "channel %s: comes out on %s only (next loudest: %s at %.0f dB)", kChName[c], kChName[c],
+              worst < 0 ? "none" : kChName[worst], rl);
     }
 }
 
@@ -329,28 +357,44 @@ static intptr_t VST_CALL_CONV hostCb(AEffect*, int32_t op, int32_t, intptr_t, vo
 }
 
 using RenderFn = std::function<void(double t, float* frame, int channels)>;
+using Entry = AEffect* (VST_CALL_CONV*)(audioMasterCallback);
 
 double g_offlineGain = 1;   // imitates a Windows volume control, for testing this program
 double g_offlineStep = 0;   // dB, and a change of that volume after 8 seconds
 
+// Offline runs store their answer under HKEY_CURRENT_USER, never where Equalizer APO looks.
+static void useSimKey(bool fresh) {
+    SetEnvironmentVariableW(L"STEREODETECT_TEST_KEY", kSimKey);
+    if (fresh) RegDeleteTreeW(HKEY_CURRENT_USER, kSimKey);
+    HKEY k = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kSimKey, 0, nullptr, 0, KEY_ALL_ACCESS, nullptr, &k, nullptr) == ERROR_SUCCESS) RegCloseKey(k);
+}
+
+static AEffect* openFx(Entry entry, double rate, int block) {
+    AEffect* fx = entry(hostCb);
+    if (!fx) return nullptr;
+    fx->dispatcher(fx, effOpen, 0, 0, nullptr, 0);
+    fx->dispatcher(fx, effSetSampleRate, 0, 0, nullptr, float(rate));
+    fx->dispatcher(fx, effSetBlockSize, 0, block, nullptr, 0);
+    fx->dispatcher(fx, effMainsChanged, 0, 1, nullptr, 0);
+    return fx;
+}
+
 static bool runDll(const std::string& path, double seconds, const RenderFn& frame, Recording& r) {
     HMODULE dll = LoadLibraryA(path.c_str());
     if (!dll) { say("ERROR: cannot load %s (error %lu)", path.c_str(), GetLastError()); return false; }
-    using Entry = AEffect* (VST_CALL_CONV*)(audioMasterCallback);
     Entry entry = reinterpret_cast<Entry>(GetProcAddress(dll, "VSTPluginMain"));
-    AEffect* fx = entry ? entry(hostCb) : nullptr;
-    if (!fx) { say("ERROR: not a usable VST2 plugin"); return false; }
     r.rate = 48000;
     r.channels = 6;
-    fx->dispatcher(fx, effOpen, 0, 0, nullptr, 0);
-    fx->dispatcher(fx, effSetSampleRate, 0, 0, nullptr, float(r.rate));
-    fx->dispatcher(fx, effSetBlockSize, 0, 480, nullptr, 0);
-    fx->dispatcher(fx, effMainsChanged, 0, 1, nullptr, 0);
     const int block = 480;
+    AEffect* fx = entry ? openFx(entry, r.rate, block) : nullptr;
+    if (!fx) { say("ERROR: not a usable VST2 plugin"); return false; }
     std::vector<float> buf(size_t(block) * kMaxCh);
     float* io[kMaxCh];
     for (int c = 0; c < kMaxCh; ++c) io[c] = &buf[size_t(c) * block];
     const long long total = (long long)(seconds * r.rate);
+    int value = readStereo();
+    r.noteStereo(value);
     for (long long f = 0; f < total; f += block) {
         for (int i = 0; i < block; ++i) {
             float fr[kMaxCh] = {};
@@ -358,14 +402,31 @@ static bool runDll(const std::string& path, double seconds, const RenderFn& fram
             for (int c = 0; c < kMaxCh; ++c) io[c][i] = fr[c];
         }
         fx->processReplacing(fx, io, io, block);
+        fx->dispatcher(fx, 50, int32_t(CCONST('S', 'D', 'f', 'l')), 0, nullptr, 0);   // store the decision now
+        if (value == 1)   // the default config's stereo part, in post-mix
+            for (int i = 0; i < block; ++i) {
+                const float l = io[0][i], rr = io[1][i];
+                io[2][i] = io[3][i] = 0.5f * l + 0.5f * rr;
+                io[4][i] = l;
+                io[5][i] = rr;
+            }
         for (int i = 0; i < block; ++i)
             for (int c = 0; c < 6; ++c) r.data.push_back(float(io[c][i] * g_offlineGain * (double(f + i) < 8 * r.rate ? 1 : std::pow(10.0, g_offlineStep / 20))));
+        const int now = readStereo();
+        if (now != value) {   // Equalizer APO reloads: the next block runs in a new instance
+            value = now;
+            r.noteStereo(value);
+            fx->dispatcher(fx, effClose, 0, 0, nullptr, 0);
+            fx = openFx(entry, r.rate, block);
+            if (!fx) { FreeLibrary(dll); return false; }
+        }
     }
     if (g_offlineStep != 0) r.volume = {{0, 0.0}, {size_t(8 * r.rate), g_offlineStep}};
     fx->dispatcher(fx, effClose, 0, 0, nullptr, 0);
     FreeLibrary(dll);
     return true;
 }
+
 
 // ------------------------------------------------------------------------------- live run (WASAPI)
 template <class T> struct Com {
@@ -483,9 +544,11 @@ struct Device {
         if (!ok(capture->Start(), "start recording") || !fill() || !ok(render->Start(), "start playback")) return false;
         const long long stopAt = total + (long long)size + (long long)(0.5 * r.rate);
         bool muted = false;
+        r.noteStereo(readStereo());
         while (pos < stopAt) {
             Sleep(10);
             if (!drain(r, gaps) || !fill()) return false;
+            r.noteStereo(readStereo());
             float db = 0;
             BOOL mute = FALSE;
             if (softwareVolume && SUCCEEDED(vol->GetMasterVolumeLevel(&db)) && (r.volume.empty() || std::fabs(r.volume.back().second - db) > 0.01))
@@ -511,6 +574,7 @@ struct Device {
     }
 };
 
+
 // --------------------------------------------------------------------------- Equalizer APO details
 static void describeEqualizerApo() {
     say("");
@@ -523,9 +587,13 @@ static void describeEqualizerApo() {
         std::wstring n = it->path().filename().wstring();
         std::transform(n.begin(), n.end(), n.begin(), ::towlower);
         std::string d;
-        if (n.find(L"upmix") != std::wstring::npos && it->path().extension() == L".dll" && readFile(it->path(), d))
+        if ((n.find(L"stereodetect") != std::wstring::npos || n.find(L"upmix") != std::wstring::npos) && it->path().extension() == L".dll" &&
+            readFile(it->path(), d))
             say("Plugin DLL: %s\n  SHA256 %s", narrow(it->path().c_str()).c_str(), sha256(d).c_str());
     }
+    const int v = readStereo();
+    if (v < 0) say("Registry value Stereo: missing");
+    else say("Registry value Stereo: %d (%s) before the test", v, v ? "stereo" : "not stereo");
     // Only config.txt and the files it includes: anything else in the folder has no effect.
     std::vector<fs::path> todo = {fs::path(conf) / "config.txt"};
     for (size_t k = 0; k < todo.size() && k < 20; ++k) {
@@ -546,6 +614,7 @@ static void describeEqualizerApo() {
         if (count > 60) say("  (%d more lines)", count - 60);
     }
 }
+
 
 // ------------------------------------------------------------------------------- listening test
 // The recording shows what Windows sends out. Only a person can tell what the receiver and the
@@ -584,7 +653,7 @@ static bool playClip(const Clip& clip, std::string& sent, double level[kMaxCh]) 
         }
         for (int c = 0; c < channels; ++c) f[c] = c < kMaxCh ? float(env * partValue(clip.ch[c], u)) : 0.f;
         // A 25 Hz tone at -50 dBFS on a surround channel is practically inaudible, but makes the
-        // plugin treat the stream as 5.1. That lets us play single speakers without the upmix.
+        // plugin store Stereo = 0. That lets us play single speakers without the config's upmix.
         if (clip.hold && channels >= 6 && u > -1.0)
             f[5] += float(0.00316 * std::sin(2 * kPi * 25 * t));
     };
@@ -624,6 +693,7 @@ static bool prepareAudio() {
 
 int listeningTest(double amp, const std::string& dll) {
     g_simulate = dll;
+    if (!dll.empty()) useSimKey(true);
     if (dll.empty() && !prepareAudio()) return 2;
     const int pass0 = g_pass, fail0 = g_fail;
     say("");
@@ -688,22 +758,24 @@ int listeningTest(double amp, const std::string& dll) {
                                  : "Windows itself sent it on other channels too, so look at Equalizer APO first.");
     }
 
-    // ---- 2. Does the center speaker play the created center?
+    // ---- 2. Does the center speaker play the center the config creates for stereo?
     say("");
-    say("-- Part 2 of 3: does the center speaker play the center this plugin creates?");
+    say("-- Part 2 of 3: does the center speaker play the center your config creates for stereo?");
+    say("The default config adds a center made from left and right whenever Stereo Detect hears stereo.");
+    say("If you changed the stereo part of your config so it makes no center, skip this part with 'n' answers.");
     say("Stereo can seem to come from the middle even when the center speaker is silent, so you can only");
     say("tell by listening right at that speaker. Ignore what the other speakers play.");
     std::printf("\nGo to the CENTER speaker and put your ear next to it. Stay there for three sounds.\n");
     ask("Press Enter when you are there.");
-    const char* const what[3] = {"plugin held off", "plugin working", "left and right opposite"};
+    const char* const what[3] = {"upmix held off", "upmix working", "left and right opposite"};
     const char* const tell[3] = {
-        "Stereo with the plugin held off.\nThe center speaker should be SILENT.",
-        "The same stereo sound with the plugin working.\nAfter about a second, the center speaker should PLAY.",
-        "Plugin working, but left and right are exactly opposite (180 degree phase), so adding them\n"
+        "Stereo, with a faint tone that makes Stereo Detect report 'not stereo'.\nThe center speaker should be SILENT.",
+        "The same stereo sound without that tone.\nAfter about 5 seconds (the hold time), the center speaker should PLAY.",
+        "Upmix working, but left and right are exactly opposite (180 degree phase), so adding them\n"
         "gives nothing. The center speaker should be SILENT."};
     for (int kind = 0; kind < 3; ++kind) {
         Clip k;
-        k.dur = 5;
+        k.dur = kind == 1 ? 9 : 5;
         k.hold = kind == 0;
         k.ch[0].amp = k.ch[1].amp = amp;
         k.ch[0].freq = k.ch[1].freq = 500;
@@ -771,6 +843,8 @@ int listeningTest(double amp, const std::string& dll) {
     return nf ? 1 : 0;
 }
 
+
+
 // ------------------------------------------------------------------------------- automatic test
 static double p0(const Plan& p, int scene) { return scene < 0 ? 1e9 : p.s[size_t(scene)].start; }
 
@@ -785,7 +859,8 @@ int automaticTest(double amp, const std::string& dll) {
     say("== AUTOMATIC TEST ==");
     say("Tone level:      %.0f dBFS", toDb(amp));
     if (!dll.empty()) {
-        say("Mode:            offline, through %s", dll.c_str());
+        say("Mode:            offline, through %s, imitating Equalizer APO with the default config", dll.c_str());
+        useSimKey(true);
         plan = makePlan(amp, 6, id);
         if (!runDll(dll, plan.total, frame, r)) return 2;
     } else {
@@ -795,17 +870,18 @@ int automaticTest(double amp, const std::string& dll) {
         plan = makePlan(amp, std::min<int>(d.fmt->nChannels, kMaxCh), id);
         describeEqualizerApo();
         say("");
-        say("This checks what Windows sends to the receiver. It plays tones for %.0f seconds and measures them", plan.total);
-        say("digitally. You don't need to listen or do anything. Some tones will sound odd or move around;");
-        say("that is part of the test. Please keep other apps silent and leave the volume alone.");
+        say("This checks that Stereo Detect tells stereo from 5.1, and that your config reacts to it. It plays");
+        say("tones for %.0f seconds, measures what Windows sends to the receiver digitally, and watches the", plan.total);
+        say("registry value the plugin stores. You don't need to listen or do anything. Some tones will sound");
+        say("odd or move around; that is part of the test. Please keep other apps silent and leave the volume alone.");
         std::printf("\n");
         const Device::Notes notes = {
-            {p0(plan, id.phase[0]), "Stereo: the plugin should create a center."},
-            {p0(plan, id.phase[1]), "Phase: left and right drift out of step. The center should fade, and be silent when they are opposite."},
-            {p0(plan, id.leftOnly), "One side: left only, then right only. The center should play at half strength."},
-            {p0(plan, id.freq[0]), "Pitch: low to high. The center should treat every pitch the same."},
-            {p0(plan, id.trig[0]), "Real 5.1: a second tone joins on another channel. The plugin should step aside, then return 5 seconds later."},
-            {p0(plan, id.alone[2]), "Single channels: each should come out on its own channel only."}};
+            {p0(plan, id.start), "Part 1 of 4, a known start: 5.1 sound. The plugin should store Stereo = 0."},
+            {p0(plan, id.stereo), "Part 2 of 4, stereo: after the hold time (5 s) the plugin should store Stereo = 1,\n"
+                                  "and the stereo part of your config should start."},
+            {p0(plan, id.trig[0]), "Part 3 of 4, real 5.1: a second tone joins on one channel. Stereo should turn 0 at once,\n"
+                                   "and back to 1 five seconds after it stops. This repeats for 4 channels."},
+            {p0(plan, id.alone[2]), "Part 4 of 4, single channels: each should come out on its own channel only."}};
         if (!d.run(plan.total, frame, r, false, notes)) return 2;
     }
     r.undoVolumeChanges();

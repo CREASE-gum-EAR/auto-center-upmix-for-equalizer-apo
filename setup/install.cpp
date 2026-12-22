@@ -1,15 +1,20 @@
-// install.cpp - installs, upgrades and removes the plugin in Equalizer APO.
+// install.cpp - installs, upgrades and removes Stereo Detect in Equalizer APO.
 //
-// Facts this relies on, from Equalizer APO's source code:
+// Facts this relies on, from Equalizer APO's source code and configuration reference:
 // - "Library X.dll" without a folder means <install>\VSTPlugins\X.dll.
-// - "Include:" works in every stage, and Stage/Channel changes end with the included file.
+// - readRegDWORD(key, value) can be used in If:, and a change of that value reloads the config.
+//   Backslashes in its key must be doubled.
 // - Saving any file in the config folder reloads the configuration, but a loaded DLL can stay in
 //   memory, so replacing one needs a restart of the Windows Audio service.
 // - Parameters are stored by name, as values from 0 to 1.
+// - Peace (an Equalizer APO front end) only starts if config.txt has a line "Include: peace.txt";
+//   leading spaces are allowed, so that line can sit inside our If block.
 //
 // License: GPL v2 or later, like the rest of this project.
 #include "common.h"
 #include "version.h"
+
+#include <aclapi.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -19,23 +24,39 @@
 
 namespace fs = std::filesystem;
 
-static const char* const kDllName = "AutoCenterUpmix.dll";
-static const char* const kIncludeName = "AutoCenterUpmix.txt";
-static const char* const kHeader = "# Auto Center Upmix (added by its setup program)";
-static const char* const kDisabled = "# Disabled by Auto Center Upmix setup# ";
+static const char* const kDllName = "StereoDetect.dll";
+static const char* const kOldDlls[] = {"autocenterupmix.dll", "adaptiveupmix.dll"};   // earlier names
+static const char* const kBegin = "# ---- Stereo Detect: begin (added by its setup program; uninstalling removes it) ----";
+static const char* const kEnd = "# ---- Stereo Detect: end ----";
+static const char* const kElseHint = "  # Not stereo: real surround, or nothing decided yet. Add your own commands here if you like.";
+static const char* const kDisabled = "# Disabled by Stereo Detect setup# ";
+static const char* const kOldDisabled = "# Disabled by Auto Center Upmix setup# ";
+static const char* const kOldHeader = "# Auto Center Upmix (added by its setup program)";
+static const char* const kOldInclude = "AutoCenterUpmix.txt";
+static const char* const kPeace = "Include: peace.txt";
 
-static const char* const kIncludeText =
-    "# Auto Center Upmix settings. Saving this file applies them immediately.\r\n"
-    "# Every value runs from 0 to 1.\r\n"
-    "#   Threshold      0 = -90 dB, 0.5 = -60 dB, 1 = -30 dB\r\n"
-    "#   Hold time      0 = 0.5 s, 0.1525 = 5 s, 1 = 30 s\r\n"
-    "#   Crossfade      0 = 50 ms, 0.1525 = 500 ms, 1 = 3000 ms\r\n"
-    "#   Center gain    0 to 1, used as it is\r\n"
-    "#   Mode           0 = Auto, 0.33 = Always upmix, 0.67 = Never upmix, 1 = Channel test\r\n"
-    "#   Test channel   0 = channel 0, 0.125 = channel 1 ... 0.875 = channel 7, 1 = Sweep all\r\n"
-    "Stage: pre-mix\r\n"
-    "Channel: all\r\n"
-    "VSTPlugin: Library AutoCenterUpmix.dll Threshold 0.5 \"Hold time\" 0.1525 Crossfade 0.1525 \"Center gain\" 0.5 Mode 0 \"Test channel\" 0\r\n";
+// The default upmix for stereo: center and LFE from L+R, surrounds copied from L and R.
+static std::string makeBlock(const std::string& threshold, const std::string& hold, const std::vector<std::string>& elseLines) {
+    std::string b = std::string(kBegin) + "\r\n" +
+        "# Stereo Detect listens to each app's sound and stores whether it is stereo in the registry:\r\n"
+        "#   HKEY_LOCAL_MACHINE\\SOFTWARE\\StereoDetect, value Stereo: 1 = stereo, 0 = not stereo.\r\n"
+        "# Equalizer APO reloads this configuration by itself whenever that value changes.\r\n"
+        "# Settings, from 0 to 1:  Threshold    0 = -90 dB, 0.5 = -60 dB, 1 = -30 dB\r\n"
+        "#                         \"Hold time\"  0 = 0.5 s, 0.1525 = 5 s, 1 = 30 s\r\n"
+        "Stage: pre-mix\r\n"
+        "Channel: all\r\n"
+        "VSTPlugin: Library StereoDetect.dll Threshold " + threshold + " \"Hold time\" " + hold + "\r\n"
+        "Stage: post-mix\r\n"
+        "Channel: all\r\n"
+        "If: readRegDWORD(\"HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\StereoDetect\", \"Stereo\") == 1\r\n"
+        "  # Stereo: center and LFE made from L+R, surrounds (channels 5 and 6) copied from L and R.\r\n"
+        "  Copy: C=0.5*L+0.5*R\r\n"
+        "  Copy: LFE=0.5*L+0.5*R\r\n"
+        "  Copy: 5=L 6=R\r\n"
+        "Else:\r\n" + kElseHint + "\r\n";
+    for (const std::string& l : elseLines) b += "  " + l + "\r\n";
+    return b + "EndIf:\r\n" + kEnd + "\r\n";
+}
 
 // ---------------------------------------------------------------------------------- small tools
 static std::string lower(std::string s) {
@@ -100,6 +121,7 @@ static size_t command(const std::string& line, std::string& key) {
     const size_t c = line.find(':');
     if (c == std::string::npos) return 0;
     key = trim(line.substr(0, c));
+    if (!key.empty() && key[0] == '#') return 0;
     return c + 1;
 }
 
@@ -123,21 +145,27 @@ static std::vector<Token> tokens(const std::string& s, size_t from) {
     return v;
 }
 
-// The Library value of a VSTPlugin line that loads this plugin, under its current or old name.
-static bool ourLibrary(const std::string& line, Token& lib) {
+// Which plugin a VSTPlugin line loads: 1 = Stereo Detect, 2 = an earlier name, 0 = another one.
+// The settings found on the line are added to `settings`.
+static int pluginLine(const std::string& line, std::map<std::string, std::string>* settings = nullptr) {
     std::string key;
     const size_t v = command(line, key);
-    if (!v || key != "VSTPlugin") return false;
+    if (!v || key != "VSTPlugin") return 0;
     const auto t = tokens(line, v);
+    int kind = 0;
     for (size_t i = 0; i + 1 < t.size(); i += 2) {
-        if (t[i].text != "Library") continue;
-        const std::string name = lower(t[i + 1].text.substr(t[i + 1].text.find_last_of("\\/") + 1));
-        if (name == lower(kDllName) || name == "adaptiveupmix.dll") { lib = t[i + 1]; return true; }
+        if (t[i].text == "Library") {
+            const std::string name = lower(t[i + 1].text.substr(t[i + 1].text.find_last_of("\\/") + 1));
+            if (name == lower(kDllName)) kind = 1;
+            for (const char* o : kOldDlls) if (name == o) kind = 2;
+        } else if (settings && !settings->count(t[i].text)) {
+            (*settings)[t[i].text] = t[i + 1].text;
+        }
     }
-    return false;
+    return kind;
 }
 
-// A Copy line that builds a center from L and R. It would hide stereo from the plugin, or spoil 5.1.
+// A Copy line that builds a center from L and R. Outside our block it would spoil real 5.1.
 static bool makesCenter(const std::string& line) {
     std::string key;
     const size_t v = command(line, key);
@@ -157,8 +185,26 @@ static bool makesCenter(const std::string& line) {
     return false;
 }
 
+static bool isInclude(const std::string& line, const char* file) {
+    std::string key;
+    const size_t v = command(line, key);
+    return v && key == "Include" && lower(trim(line.substr(v))) == lower(file);
+}
+
+// Lines [begin, end] of our block in a file, or false.
+static bool findBlock(const ConfigFile& f, size_t& begin, size_t& end) {
+    begin = end = f.lines.size();
+    for (size_t i = 0; i < f.lines.size(); ++i) {
+        std::string t = trim(f.lines[i]);
+        if (t.rfind("\xEF\xBB\xBF", 0) == 0) t.erase(0, 3);
+        if (t == kBegin && begin == f.lines.size()) begin = i;
+        else if (t == kEnd && begin < f.lines.size()) { end = i; return true; }
+    }
+    return false;
+}
+
 struct Place {
-    fs::path root, config, plugins, dll, mainConfig, include;
+    fs::path root, config, plugins, dll, mainConfig;
     bool real = true;
 };
 
@@ -181,7 +227,6 @@ static bool findEqualizerApo(const SetupOptions& o, Place& p) {
     p.plugins = p.root / "VSTPlugins";
     p.dll = p.plugins / kDllName;
     p.mainConfig = p.config / "config.txt";
-    p.include = p.config / kIncludeName;
     say("Equalizer APO:   %s", show(p.root).c_str());
     return true;
 }
@@ -241,6 +286,50 @@ static void showChanges(const std::vector<ConfigFile>& files) {
     }
 }
 
+// ------------------------------------------------------------------------------------- registry
+// The plugin runs inside the Windows audio engine, under the restricted LOCAL SERVICE account,
+// which may not write to HKEY_LOCAL_MACHINE. Our key gets an extra permission for exactly that.
+static bool prepareRegistry(const Place& p, std::string& what) {
+    const RegPlace r = registryPlace();
+    HKEY k = nullptr;
+    DWORD made = 0;
+    if (RegCreateKeyExW(r.root, r.sub.c_str(), 0, nullptr, 0, KEY_ALL_ACCESS | KEY_WOW64_64KEY, nullptr, &k, &made) != ERROR_SUCCESS) {
+        say("ERROR: cannot create the registry key %s", narrow(r.sub.c_str()).c_str());
+        return false;
+    }
+    DWORD v = 0, n = sizeof v;
+    if (RegGetValueW(k, nullptr, L"Stereo", RRF_RT_REG_DWORD, nullptr, &v, &n) != ERROR_SUCCESS) {
+        v = 0;   // not stereo until the plugin has heard something
+        RegSetValueExW(k, L"Stereo", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&v), sizeof v);
+    }
+    bool ok = true;
+    if (p.real) {
+        BYTE sid[SECURITY_MAX_SID_SIZE];
+        DWORD sidSize = sizeof sid;
+        PACL oldAcl = nullptr, newAcl = nullptr;
+        PSECURITY_DESCRIPTOR sd = nullptr;
+        EXPLICIT_ACCESSW ea = {};
+        ok = CreateWellKnownSid(WinLocalServiceSid, nullptr, sid, &sidSize) &&
+             GetSecurityInfo(k, SE_REGISTRY_KEY, DACL_SECURITY_INFORMATION, nullptr, nullptr, &oldAcl, nullptr, &sd) == ERROR_SUCCESS;
+        if (ok) {
+            ea.grfAccessPermissions = KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_NOTIFY | READ_CONTROL;
+            ea.grfAccessMode = GRANT_ACCESS;
+            ea.grfInheritance = NO_INHERITANCE;
+            ea.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+            ea.Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+            ea.Trustee.ptstrName = reinterpret_cast<LPWSTR>(sid);
+            ok = SetEntriesInAclW(1, &ea, oldAcl, &newAcl) == ERROR_SUCCESS &&
+                 SetSecurityInfo(k, SE_REGISTRY_KEY, DACL_SECURITY_INFORMATION, nullptr, nullptr, newAcl, nullptr) == ERROR_SUCCESS;
+        }
+        if (newAcl) LocalFree(newAcl);
+        if (sd) LocalFree(sd);
+        if (!ok) say("ERROR: cannot give the Windows audio service permission to write the registry value.");
+    }
+    RegCloseKey(k);
+    what = made == REG_CREATED_NEW_KEY ? "created" : "checked";
+    return ok;
+}
+
 // ------------------------------------------------------------------------------------------ DLL
 static std::string embeddedDll() {
     HRSRC r = FindResourceW(nullptr, MAKEINTRESOURCEW(101), MAKEINTRESOURCEW(10));
@@ -249,7 +338,7 @@ static std::string embeddedDll() {
     return d ? std::string(static_cast<const char*>(d), SizeofResource(nullptr, r)) : "";
 }
 
-// Version as one number, 0 if the file has none (builds before 0.1.0 had no version details).
+// Version as one number, 0 if the file has none.
 static unsigned long long fileVersion(const fs::path& p, std::string& text) {
     text = "an older build without a version number";
     DWORD dummy = 0;
@@ -331,6 +420,28 @@ static bool placeDll(const Place& p, const std::string& data, bool replacing) {
     return true;
 }
 
+// Plugin files in VSTPlugins whose name starts with one of these (old versions, .old copies).
+static std::vector<fs::path> pluginFiles(const Place& p, const std::vector<std::string>& names) {
+    std::vector<fs::path> v;
+    std::error_code ec;
+    for (fs::directory_iterator it(p.plugins, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string n = lower(show(it->path().filename()));
+        for (const std::string& want : names) if (n.rfind(lower(want), 0) == 0) { v.push_back(it->path()); break; }
+    }
+    return v;
+}
+
+static bool removeFiles(const std::vector<fs::path>& files) {
+    bool left = false;
+    std::error_code ec;
+    for (const auto& r : files) {
+        for (int i = 0; i < 10 && !fs::remove(r, ec) && ec; ++i) Sleep(500);
+        if (fs::exists(r, ec)) { left = true; say("Could not delete %s. It is no longer used; delete it after a restart.", show(r).c_str()); }
+        else say("Deleted:         %s", show(r).c_str());
+    }
+    return !left;
+}
+
 // -------------------------------------------------------------------------------------- install
 int installPlugin(const SetupOptions& o) {
     say("");
@@ -349,10 +460,10 @@ int installPlugin(const SetupOptions& o) {
         readFile(p.dll, cur);
         same = cur == data;
         const auto have = fileVersion(p.dll, ver);
-        const auto mine = (unsigned long long)MAKELONG(ACU_MINOR, ACU_MAJOR) << 32 | (unsigned long)MAKELONG(0, ACU_PATCH);
+        const auto mine = (unsigned long long)MAKELONG(SD_MINOR, SD_MAJOR) << 32 | (unsigned long)MAKELONG(0, SD_PATCH);
         say("Installed now:   %s%s", ver.c_str(), same ? ", identical to this one" : "");
         if (have > mine) {
-            say("The installed version is newer than this setup program (%s). Nothing was changed.", ACU_VERSION_TEXT);
+            say("The installed version is newer than this setup program (%s). Nothing was changed.", SD_VERSION_TEXT);
             return 2;
         }
     } else {
@@ -362,75 +473,113 @@ int installPlugin(const SetupOptions& o) {
     std::vector<ConfigFile> files;
     std::set<std::wstring> seen;
     if (!loadConfig(p.mainConfig, files, seen)) return 2;
-    int entries = 0;
-    bool included = false;
-    for (ConfigFile& f : files) {
-        for (std::string& line : f.lines) {
-            Token lib;
-            std::string key;
-            const size_t v = command(line, key);
-            if (v && key == "Include" && lower(trim(line.substr(v))) == lower(kIncludeName)) included = true;
-            if (!ourLibrary(line, lib)) continue;
-            ++entries;
-            const fs::path target = fs::path(fs::u8path(lib.text)).is_absolute() ? fs::u8path(lib.text) : p.plugins / fs::u8path(lib.text);
-            if (lower(show(target.lexically_normal())) != lower(show(p.dll.lexically_normal())))
-                line.replace(lib.begin, lib.end - lib.begin, kDllName);   // old name or folder; settings stay
-        }
-    }
-    if (entries > 1) say("NOTE: the plugin is loaded %d times in your configuration. Once is normally enough.", entries);
+    ConfigFile& main = files.front();
+    size_t b0 = 0, b1 = 0;
+    const bool hasBlock = findBlock(main, b0, b1);
 
-    // A leftover settings file from an earlier installation keeps its settings.
-    bool writeInclude = false;
-    if (entries == 0) {
-        std::string inc;
-        Token lib;
-        bool usable = false;
-        if (fs::exists(p.include, ec) && readFile(p.include, inc))
-            for (const auto& l : splitLines(inc)) usable |= ourLibrary(l, lib);
-        writeInclude = !usable;
-        if (!included) {
-            ConfigFile& m = files.front();
-            // The comment comes first, so a byte order mark at the start of the file does no harm.
-            std::string bom;
-            if (m.original.rfind("\xEF\xBB\xBF", 0) == 0) { bom = "\xEF\xBB\xBF"; m.lines.front().erase(0, 3); }
-            m.lines.insert(m.lines.begin(), {bom + kHeader + "\r\n", std::string("Include: ") + kIncludeName + "\r\n"});
+    // Earlier versions (Auto Center Upmix): take over their settings, then take them out.
+    std::map<std::string, std::string> settings;
+    fs::path oldInclude;
+    int oldEntries = 0, ourEntries = 0;
+    for (ConfigFile& f : files) {
+        if (lower(show(f.path.filename())) == lower(kOldInclude)) oldInclude = f.path;
+        std::vector<std::string> keep;
+        for (size_t i = 0; i < f.lines.size(); ++i) {
+            const std::string& line = f.lines[i];
+            const bool inBlock = &f == &main && hasBlock && i >= b0 && i <= b1;
+            const int kind = pluginLine(line, inBlock ? nullptr : &settings);
+            if (kind == 1 && !inBlock) ++ourEntries;
+            if (kind == 2) { ++oldEntries; continue; }
+            if (&f == &main && (trim(line) == kOldHeader || isInclude(line, kOldInclude))) continue;
+            keep.push_back(line);
         }
+        if (&f != &main || !hasBlock) f.lines = keep;
+        else if (keep.size() != f.lines.size()) { f.lines = keep; findBlock(main, b0, b1); }
     }
+    if (ourEntries > 0) say("NOTE: StereoDetect.dll is also loaded outside the setup program's block. Once is enough.");
+
+    // The earlier version's own settings file is deleted, not saved first.
+    for (ConfigFile& f : files)
+        if (!oldInclude.empty() && f.path == oldInclude) f.lines = splitLines(f.original);
+
+    // Peace: on a first install its line moves into the Else part, so Peace is not used while
+    // stereo plays. Later upgrades leave it wherever the user has put it since.
+    std::vector<std::string> elseLines;
+    bool peaceMoved = false;
+    for (size_t i = 0; !hasBlock && i < main.lines.size(); ++i) {
+        if (!isInclude(main.lines[i], "peace.txt")) continue;
+        main.lines.erase(main.lines.begin() + std::ptrdiff_t(i));
+        peaceMoved = true;
+        break;
+    }
+    if (peaceMoved) elseLines.push_back(kPeace);
+
+    if (!hasBlock) {
+        auto pick = [&](const char* name, const char* def) { return settings.count(name) ? settings[name] : std::string(def); };
+        const std::vector<std::string> block = splitLines(makeBlock(pick("Threshold", "0.5"), pick("Hold time", "0.1525"), elseLines));
+        // The block comes first, so a byte order mark at the start of the file does no harm.
+        std::string bom;
+        if (!main.lines.empty() && main.lines.front().rfind("\xEF\xBB\xBF", 0) == 0) { bom = "\xEF\xBB\xBF"; main.lines.front().erase(0, 3); }
+        main.lines.insert(main.lines.begin(), block.begin(), block.end());
+        main.lines.front().insert(0, bom);
+    }
+
+    std::vector<std::string> oldNames = {"AutoCenterUpmix.dll", "AdaptiveUpmix.dll"};
+    const std::vector<fs::path> oldFiles = pluginFiles(p, oldNames);
+    std::string regWhat;
+    const RegPlace reg = registryPlace();
 
     say("");
     say("Planned:");
     if (same) say("  DLL: already up to date");
-    else say("  DLL: %s version %s", exists ? "upgrade to" : "install", ACU_VERSION_TEXT);
-    if (writeInclude) say("  Create %s with the default settings", kIncludeName);
+    else say("  DLL: %s version %s", exists ? "upgrade to" : "install", SD_VERSION_TEXT);
+    if (!hasBlock) say("  Add the Stereo Detect block at the top of config.txt, with a default upmix for stereo");
+    if (oldEntries) say("  Replace %d entr%s for the earlier Auto Center Upmix plugin, keeping its settings", oldEntries, oldEntries == 1 ? "y" : "ies");
+    if (peaceMoved) {
+        say("  Move \"%s\" into the Else part: Peace then works as before, except while stereo plays.", kPeace);
+        say("  That includes Peace's equalizer. To keep it always on, move the line back below the block.");
+    }
     showChanges(files);
-    if (entries > 0) say("  Your existing plugin settings are kept.");
-    if (exists && !same) say("  Windows Audio restarts, so all sound stops for a few seconds.");
+    if (!oldInclude.empty()) say("  Delete %s", show(oldInclude).c_str());
+    for (const auto& f : oldFiles) say("  Delete %s", show(f).c_str());
+    say("  Registry: %s\\%s, value Stereo", reg.root == HKEY_LOCAL_MACHINE ? "HKEY_LOCAL_MACHINE" : "HKEY_CURRENT_USER", narrow(reg.sub.c_str()).c_str());
+    const bool restart = (exists && !same) || !oldFiles.empty();
+    if (restart) say("  Windows Audio restarts, so all sound stops for a few seconds.");
 
     // Offered separately: these lines are the user's own.
     std::vector<std::pair<size_t, size_t>> copies;
+    findBlock(main, b0, b1);
     for (size_t f = 0; f < files.size(); ++f)
         for (size_t i = 0; i < files[f].lines.size(); ++i)
-            if (makesCenter(files[f].lines[i])) copies.push_back({f, i});
-    bool configChange = writeInclude;
+            if (!(f == 0 && i >= b0 && i <= b1) && makesCenter(files[f].lines[i])) copies.push_back({f, i});
+    bool configChange = !oldInclude.empty();
     for (const auto& f : files) configChange |= f.changed();
-    if (same && !configChange && copies.empty()) { say("  Config: nothing to change"); say("Everything is already in place."); return 0; }
-    if ((!same || configChange) && !confirm(o, "Go ahead?")) { say("Nothing was changed."); return 2; }
+    HKEY probe = nullptr;
+    const bool regThere = RegOpenKeyExW(reg.root, reg.sub.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &probe) == ERROR_SUCCESS;
+    if (probe) RegCloseKey(probe);
+    if (same && !configChange && copies.empty() && oldFiles.empty() && regThere) {
+        say("  Config: nothing to change");
+        if (!prepareRegistry(p, regWhat)) return 2;
+        say("Everything is already in place.");
+        return 0;
+    }
+    if (!confirm(o, "Go ahead?")) { say("Nothing was changed."); return 2; }
     for (const auto& [f, i] : copies) {
         std::string& line = files[f].lines[i];
         say("");
-        say("This line already makes its own center, which stops the plugin from working correctly:");
+        say("This line makes a center outside the Stereo Detect block, so it would also change real 5.1:");
         say("  %s: %s", show(files[f].path.filename()).c_str(), trim(line).c_str());
         if (confirm(o, "Turn this line off? Uninstalling turns it back on.")) line = kDisabled + line;
     }
 
     say("");
     if (!same && !placeDll(p, data, exists)) return 2;
-    if (writeInclude) {
-        if (!writeFile(p.include, kIncludeText)) { say("ERROR: cannot write %s", show(p.include).c_str()); return 2; }
-        say("Created:         %s", show(p.include).c_str());
-    }
+    if (!prepareRegistry(p, regWhat)) return 2;
+    say("Registry:        %s", regWhat.c_str());
     if (!saveConfig(files)) return 2;
-    if (exists && !same && !restartAudio(p)) return 2;
+    if (!oldInclude.empty() && fs::remove(oldInclude, ec)) say("Deleted:         %s", show(oldInclude).c_str());
+    if (restart && !restartAudio(p)) return 2;
+    if (!oldFiles.empty()) removeFiles(oldFiles);
     say("Setup finished.");
     return 0;
 }
@@ -445,48 +594,52 @@ int uninstallPlugin(const SetupOptions& o) {
     std::set<std::wstring> seen;
     if (!loadConfig(p.mainConfig, files, seen)) return 2;
 
+    bool peaceBack = false;
     for (ConfigFile& f : files) {
-        if (lower(show(f.path.filename())) == lower(kIncludeName)) continue;   // removed as a whole
+        size_t b0 = 0, b1 = 0;
+        const bool block = findBlock(f, b0, b1);
         std::vector<std::string> keep;
         std::string bom;
-        for (std::string line : f.lines) {
-            Token lib;
-            std::string key;
+        for (size_t i = 0; i < f.lines.size(); ++i) {
+            std::string line = f.lines[i];
             if (line.rfind("\xEF\xBB\xBF", 0) == 0) { bom = "\xEF\xBB\xBF"; line.erase(0, 3); }
-            const size_t v = command(line, key);
-            if (trim(line) == kHeader || ourLibrary(line, lib) ||
-                (v && key == "Include" && lower(trim(line.substr(v))) == lower(kIncludeName))) continue;
-            if (line.rfind(kDisabled, 0) == 0) line.erase(0, std::strlen(kDisabled));
+            if (block && i >= b0 && i <= b1) {
+                // The block goes; a Peace line that the setup program moved in comes back out.
+                if (isInclude(line, "peace.txt")) { keep.push_back(std::string(kPeace) + "\r\n"); peaceBack = true; }
+                continue;
+            }
+            if (pluginLine(line) == 1) continue;
+            for (const char* pre : {kDisabled, kOldDisabled})
+                if (line.rfind(pre, 0) == 0) line.erase(0, std::strlen(pre));
             keep.push_back(line);
         }
         if (!bom.empty()) { if (keep.empty()) keep.push_back(bom); else keep.front().insert(0, bom); }
         f.lines = keep;
     }
 
-    // Only files this setup program creates.
-    std::vector<fs::path> remove;
-    std::error_code ec;
-    if (fs::exists(p.include, ec)) remove.push_back(p.include);
-    for (fs::directory_iterator it(p.plugins, ec), end; !ec && it != end; it.increment(ec))
-        if (lower(show(it->path().filename())).rfind(lower(kDllName), 0) == 0) remove.push_back(it->path());
-    bool any = !remove.empty();
+    const std::vector<fs::path> remove = pluginFiles(p, {kDllName});
+    const RegPlace reg = registryPlace();
+    HKEY probe = nullptr;
+    const bool regThere = RegOpenKeyExW(reg.root, reg.sub.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &probe) == ERROR_SUCCESS;
+    if (probe) RegCloseKey(probe);
+    bool any = !remove.empty() || regThere;
     for (const auto& f : files) any |= f.changed();
-    if (!any) { say("The plugin is not installed. Nothing to do."); return 0; }
+    if (!any) { say("Stereo Detect is not installed. Nothing to do."); return 0; }
 
     say("");
     say("Planned:");
     showChanges(files);
+    say("  Your own changes inside the Stereo Detect block go too. The backup keeps them.");
+    if (peaceBack) say("  \"%s\" moves back out of the block, so Peace is always used again.", kPeace);
     for (const auto& r : remove) say("  Delete %s", show(r).c_str());
+    if (regThere) say("  Delete the registry key %s", narrow(reg.sub.c_str()).c_str());
     say("  Windows Audio restarts, so all sound stops for a few seconds.");
     if (!confirm(o, "Go ahead?")) { say("Nothing was changed."); return 2; }
 
     if (!saveConfig(files)) return 2;
     if (!restartAudio(p)) return 2;
-    bool left = false;
-    for (const auto& r : remove) {
-        for (int i = 0; i < 10 && !fs::remove(r, ec) && ec; ++i) Sleep(500);
-        if (fs::exists(r, ec)) { left = true; say("Could not delete %s. It is no longer used; delete it after a restart.", show(r).c_str()); }
-    }
-    say("Uninstalled.%s", left ? " Some unused files are left." : "");
+    const bool allGone = removeFiles(remove);
+    if (regThere && RegDeleteTreeW(reg.root, reg.sub.c_str()) == ERROR_SUCCESS) say("Registry:        deleted");
+    say("Uninstalled.%s", allGone ? "" : " Some unused files are left.");
     return 0;
 }

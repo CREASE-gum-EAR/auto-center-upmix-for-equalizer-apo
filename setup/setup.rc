@@ -2,11 +2,11 @@
 #include <winver.h>
 #include "version.h"
 
-101 RCDATA "build\\AutoCenterUpmix.dll"
+101 RCDATA "build\\StereoDetect.dll"
 
 1 VERSIONINFO
-FILEVERSION ACU_MAJOR,ACU_MINOR,ACU_PATCH,0
-PRODUCTVERSION ACU_MAJOR,ACU_MINOR,ACU_PATCH,0
+FILEVERSION SD_MAJOR,SD_MINOR,SD_PATCH,0
+PRODUCTVERSION SD_MAJOR,SD_MINOR,SD_PATCH,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -14,11 +14,11 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "FileDescription", "Auto Center Upmix setup and live test"
-            VALUE "FileVersion", ACU_VERSION_TEXT
+            VALUE "FileDescription", "Stereo Detect setup and live test"
+            VALUE "FileVersion", SD_VERSION_TEXT
             VALUE "LegalCopyright", "GPL v2 or later"
-            VALUE "ProductName", "Auto Center Upmix"
-            VALUE "ProductVersion", ACU_VERSION_TEXT
+            VALUE "ProductName", "Stereo Detect"
+            VALUE "ProductVersion", SD_VERSION_TEXT
         END
     END
     BLOCK "VarFileInfo"

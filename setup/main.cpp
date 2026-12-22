@@ -1,4 +1,4 @@
-// main.cpp - AutoCenterUpmixSetup.exe: installs, upgrades, removes and tests the plugin.
+// main.cpp - StereoDetectSetup.exe: installs, upgrades, removes and tests the plugin.
 //
 // Double-click for a menu, or use options (see usage). License: GPL v2 or later.
 #include "common.h"
@@ -13,17 +13,17 @@ namespace fs = std::filesystem;
 
 static void usage() {
     std::printf(
-        "Auto Center Upmix %s setup\n\n"
+        "Stereo Detect %s setup\n\n"
         "  --install        install or upgrade, then run the automatic test\n"
-        "  --uninstall      remove the plugin and its config entry\n"
+        "  --uninstall      remove the plugin, its config block and its registry key\n"
         "  --test           automatic test only\n"
         "  --listen         listening test only\n"
         "  --yes            answer yes to setup questions (unattended)\n"
         "  --no-test        with --install: skip the test\n"
         "  --level <dBFS>   test tone level, -100 to -6, default -20\n"
-        "  --log <file>     log file, default AutoCenterUpmixSetup-log.txt next to this program\n"
+        "  --log <file>     log file, default StereoDetectSetup-log.txt next to this program\n"
         "  --dll <file>     test through a plugin DLL, without sound\n",
-        ACU_VERSION_TEXT);
+        SD_VERSION_TEXT);
 }
 
 // Program Files can only be changed as administrator. Starts this program again with that right.
@@ -62,16 +62,19 @@ static int realMain(int argc, char** argv, bool ownWindow, bool& keepOpen) {
         else if (a == "--test-folder" && more) opt.testFolder = argv[++i];       // fake Equalizer APO, for testing
         else bad = true;
     }
+    // A fake Equalizer APO folder gets a test registry key too, so tests never touch the real one.
+    if (!opt.testFolder.empty() && !GetEnvironmentVariableW(L"STEREODETECT_TEST_KEY", nullptr, 0))
+        SetEnvironmentVariableW(L"STEREODETECT_TEST_KEY", L"Software\\StereoDetectTest\\setup");
     if (bad || int(install) + int(uninstall) + int(test) + int(listen) > 1 || level > -6 || level < -100) { usage(); return 2; }
 
     if (!install && !uninstall && !test && !listen) {
         if (!ownWindow) { usage(); return 2; }
-        std::printf("Auto Center Upmix %s for Equalizer APO\n\n"
+        std::printf("Stereo Detect %s for Equalizer APO\n\n"
                     "  1  Install or upgrade, then test\n"
                     "  2  Test an existing installation\n"
                     "  3  Listening test only (checks the receiver and speakers)\n"
                     "  4  Uninstall\n"
-                    "  0  Exit\n\n", ACU_VERSION_TEXT);
+                    "  0  Exit\n\n", SD_VERSION_TEXT);
         const char c = choose("Choose:", "01234");
         if (c == '0' || !c) { keepOpen = false; return 0; }
         install = c == '1';
@@ -97,13 +100,13 @@ static int realMain(int argc, char** argv, bool ownWindow, bool& keepOpen) {
     if (logPath.empty()) {
         char me[MAX_PATH] = {};
         GetModuleFileNameA(nullptr, me, MAX_PATH);
-        logPath = (fs::path(me).parent_path() / "AutoCenterUpmixSetup-log.txt").string();
+        logPath = (fs::path(me).parent_path() / "StereoDetectSetup-log.txt").string();
     }
     if (fopen_s(&g_log, logPath.c_str(), "w") != 0) g_log = nullptr;
     if (!g_log) std::printf("WARNING: cannot write %s; results are only shown here\n", logPath.c_str());
     SYSTEMTIME st;
     GetLocalTime(&st);
-    say("Auto Center Upmix %s setup, %04d-%02d-%02d %02d:%02d", ACU_VERSION_TEXT, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
+    say("Stereo Detect %s setup, %04d-%02d-%02d %02d:%02d", SD_VERSION_TEXT, st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
 
     const double amp = std::pow(10.0, level / 20);
     auto finish = [&](int rc) {
